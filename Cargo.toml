@@ -1,0 +1,51 @@
+[package]
+name = "rex-file-viewer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Preview recently modified files and Git diffs in Rex"
+repository = "https://github.com/2ykwang/rex-file-viewer"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+crossterm = { version = "0.29.0", features = ["osc52"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+notify = "9.0.1"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
+rayon = "1.12.0"
+regex-lite = "0.1.9"
+resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "raster-images"] }
+rustix = { version = "1", features = ["event"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+shlex = "2.0.1"
+similar = "3.3.0"
+syntect = { version = "5.3.0", default-features = false, features = ["default-onig"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-onig"] }
+unicode-normalization = "0.1.25"
+unicode-segmentation = "1.14.0"
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+exit = "deny"
+large_enum_variant = "deny"
