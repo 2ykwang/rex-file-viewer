@@ -16,7 +16,7 @@ use crate::preview::{self, Changed, Request, Subject};
 use crate::scan::{Part, Seen, folders_of, modified, name_of};
 use crate::text::lines_of;
 use crate::tree::{File, Kind, Row, Tree, View};
-use crate::ui::{Areas, WHEEL_ROWS};
+use crate::ui::{Areas, ListShare, WHEEL_ROWS};
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const TOAST: Duration = Duration::from_millis(2500);
@@ -28,6 +28,8 @@ pub enum Action {
     Open(PathBuf),
     Edit(PathBuf),
     Copy(String),
+    /// Keeps what changed in the size of the list for the next start.
+    Keep(ListShare),
     Scan,
     Quit,
 }
@@ -69,6 +71,10 @@ pub struct App {
     /// Whether files can be opened in an editor.
     pub has_editor: bool,
     pub areas: Areas,
+    pub list_share: ListShare,
+    /// What dragging the line between the list and the preview has changed so far, or `None` while
+    /// it isn't dragged.
+    pub resizing: Option<ListShare>,
     files: Spot,
     changes: Spot,
     toast: Option<(String, Instant)>,
@@ -93,6 +99,8 @@ impl App {
             problem: None,
             has_editor: false,
             areas: Areas::default(),
+            list_share: ListShare::default(),
+            resizing: None,
             files: Spot::default(),
             changes: Spot::default(),
             toast: None,
@@ -218,7 +226,7 @@ impl App {
 
     /// Lays out the window, which has to come before each draw.
     pub fn prepare(&mut self, area: Rect) {
-        self.areas = Areas::new(area, self.is_reading);
+        self.areas = Areas::new(area, self.is_reading, self.list_share);
         if self.rows.is_empty() {
             self.list();
         }
@@ -561,6 +569,11 @@ impl App {
         let place = Position::new(event.column, event.row);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => return self.click(place),
+            MouseEventKind::Drag(MouseButton::Left) => self.resize(place),
+            MouseEventKind::Up(MouseButton::Left) => {
+                let changed = self.resizing.take()?;
+                return (changed != ListShare::default()).then_some(Action::Keep(changed));
+            }
             MouseEventKind::ScrollUp => self.wheel(place, -WHEEL_ROWS),
             MouseEventKind::ScrollDown => self.wheel(place, WHEEL_ROWS),
             _ => {}
@@ -580,6 +593,11 @@ impl App {
             self.show(view);
             return None;
         }
+        // One column is hard to hit, and there's nothing in the next one.
+        let line = self.areas.divider;
+        let width = line.width.max(2);
+        let is_on_line = Rect { width, ..line }.contains(place);
+        self.resizing = is_on_line.then(ListShare::default);
         if !self.areas.list.contains(place) {
             return None;
         }
@@ -589,6 +607,28 @@ impl App {
         let is_activated = row.kind != Kind::File || is_double;
         self.choose(index);
         if is_activated { self.activate() } else { None }
+    }
+
+    /// Moves the line between the list and the preview to where the mouse is.
+    fn resize(&mut self, place: Position) {
+        let (list, preview) = (self.areas.list, self.areas.preview);
+        let Some(changed) = &mut self.resizing else {
+            return;
+        };
+        // The window may have become too small for both since the button went down.
+        if self.areas.divider.is_empty() {
+            return;
+        }
+        let share = |at: u16, start: u16, end: u16| {
+            Some(f32::from(at.clamp(start, end) - start) / f32::from(end - start))
+        };
+        if list.y == preview.y {
+            changed.of_width = share(place.x, list.x, preview.right());
+            self.list_share.of_width = changed.of_width;
+        } else {
+            changed.of_height = share(place.y, list.y, preview.bottom());
+            self.list_share.of_height = changed.of_height;
+        }
     }
 
     fn wheel(&mut self, place: Position, step: isize) {
@@ -980,6 +1020,53 @@ mod tests {
             changes.y,
         );
         assert_eq!(screen.app.view, View::Changes);
+    }
+
+    #[test]
+    fn dragging_the_line_between_the_list_and_the_preview_moves_it() {
+        let press = MouseEventKind::Down(MouseButton::Left);
+        let drag = MouseEventKind::Drag(MouseButton::Left);
+        let release = MouseEventKind::Up(MouseButton::Left);
+
+        let mut screen = open(140, 30);
+        let before = screen.app.areas;
+        screen.mouse(press, 10, 5);
+        screen.mouse(drag, 80, 5);
+        assert_eq!(screen.app.areas, before, "a drag that starts in the list");
+        screen.mouse(press, before.divider.x, 5);
+        screen.mouse(drag, 0, 5);
+        assert!(screen.app.areas.list.width > 20, "the list stays usable");
+        screen.mouse(drag, 139, 5);
+        assert!(screen.app.areas.preview.width > 20, "and so does the file");
+        screen.mouse(drag, 70, 9);
+        assert_eq!(screen.app.areas.divider.x, 70);
+        let kept = Action::Keep(screen.app.list_share);
+        assert_eq!(screen.mouse(release, 70, 9), Some(kept));
+        screen.mouse(drag, 90, 9);
+        assert_eq!(screen.app.areas.divider.x, 70, "the button is up");
+        screen.mouse(press, 70, 9);
+        assert_eq!(screen.mouse(release, 70, 9), None, "nothing changed");
+
+        screen.area.width = 280;
+        screen.app.prepare(screen.area);
+        assert_eq!(screen.app.areas.divider.x, 140, "still in the middle");
+        screen.mouse(press, 140, 9);
+        screen.area = Rect::new(0, 0, 60, 20);
+        screen.app.prepare(screen.area);
+        screen.mouse(drag, 30, 9);
+        assert!(screen.app.areas.preview.is_empty(), "no room for both");
+
+        screen.area = Rect::new(0, 0, 80, 60);
+        screen.app.prepare(screen.area);
+        screen.mouse(press, 10, screen.app.areas.divider.y);
+        screen.mouse(drag, 12, 40);
+        assert_eq!(screen.app.areas.divider.y, 40, "one above the other");
+        let only_height = ListShare {
+            of_width: None,
+            ..screen.app.list_share
+        };
+        let kept = screen.mouse(release, 12, 40);
+        assert_eq!(kept, Some(Action::Keep(only_height)));
     }
 
     #[test]

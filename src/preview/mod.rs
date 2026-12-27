@@ -94,12 +94,15 @@ pub struct Request {
 }
 
 impl Request {
+    pub fn is_picture(&self) -> bool {
+        matches!(&self.subject, Subject::File(path) if is_picture(path))
+    }
+
     /// Whether what was drawn for another request still shows the same thing, maybe an older one.
     fn is_like(&self, other: &Self) -> bool {
-        let is_picture = matches!(&self.subject, Subject::File(path) if is_picture(path));
         self.subject == other.subject
             && self.size.width == other.size.width
-            && (self.size.height == other.size.height || !is_picture)
+            && (self.size.height == other.size.height || !self.is_picture())
     }
 }
 
@@ -206,10 +209,12 @@ impl Previews {
         }
     }
 
-    /// What was drawn, or an older version of it while that is drawn again.
+    /// What was drawn, or an older version of it or one for another size while that is drawn again.
     pub fn get(&self, request: &Request) -> Option<&Content> {
-        let mut kept = self.kept.iter();
-        let found = kept.find(|(kept, _)| kept.is_like(request));
+        let is_like = |(kept, _): &&Answer| kept.is_like(request);
+        let is_same = |(kept, _): &&Answer| kept.subject == request.subject;
+        let kept = || self.kept.iter();
+        let found = kept().find(is_like).or_else(|| kept().rfind(is_same));
         found.map(|(_, content)| content)
     }
 
@@ -614,7 +619,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_version_is_shown_until_the_new_one_is_drawn() {
+    fn what_was_drawn_before_is_shown_until_it_is_drawn_again() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("a.txt");
         fs::write(&path, "one").unwrap();
@@ -646,6 +651,8 @@ mod tests {
             "text doesn't depend on the height"
         );
         request.size.width = 30;
-        assert!(previews.get(&request).is_none());
+        previews.ask(&request);
+        assert!(previews.is_waiting(), "but it does on the width");
+        assert_eq!(text(previews.get(&request).unwrap()), ["   1  two"]);
     }
 }

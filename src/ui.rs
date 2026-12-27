@@ -5,10 +5,10 @@ use std::time::SystemTime;
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::Span;
-use ratatui::widgets::{Block, Widget};
+use ratatui::widgets::{Block, Borders, Widget};
 use ratatui_image::Image;
 use unicode_normalization::UnicodeNormalization;
 use unicode_width::UnicodeWidthStr;
@@ -33,20 +33,40 @@ const TALL_FROM_ROWS: u16 = 28;
 const AIRY_FROM_ROWS: u16 = 24;
 /// More rows of the list say less than more of the preview.
 const MOST_LIST_ROWS: u16 = 30;
+/// The list and the preview keep this much when the line between them is dragged.
+const LEAST_COLUMNS: u16 = 24;
+const LEAST_ROWS: u16 = 5;
 const AGE_COLUMNS: usize = 5;
 pub const WHEEL_ROWS: isize = 3;
+
+/// How much of the window the list takes, from 0 to 1, or `None` until the user changes it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ListShare {
+    /// Beside the preview.
+    pub of_width: Option<f32>,
+    /// Above the preview.
+    pub of_height: Option<f32>,
+}
+
+/// The length of the list along one side of the window.
+fn list_length(whole: u16, share: Option<f32>, usual: u16, least: u16) -> u16 {
+    let length = share.map_or(usual, |share| (f32::from(whole) * share).round() as u16);
+    length.clamp(least, whole.saturating_sub(least + 1).max(least))
+}
 
 /// Where everything is. An area that isn't shown is empty.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Areas {
     pub bar: Rect,
     pub list: Rect,
+    /// The line between the list and the preview.
+    pub divider: Rect,
     pub preview: Rect,
     pub footer: Rect,
 }
 
 impl Areas {
-    pub fn new(area: Rect, is_reading: bool) -> Self {
+    pub fn new(area: Rect, is_reading: bool, share: ListShare) -> Self {
         let Rect { width, height, .. } = area;
         let line = |y| Rect::new(2, y, width.saturating_sub(4), 1).intersection(area);
         let below = if height >= AIRY_FROM_ROWS { 2 } else { 1 };
@@ -56,38 +76,33 @@ impl Areas {
             width.saturating_sub(2),
             height.saturating_sub(2 + below),
         );
-        let share = |length: u16, percent: u32| (u32::from(length) * percent / 100) as u16;
-        let (mut list, mut preview) = (Rect::default(), Rect::default());
-        if is_reading {
-            preview = main;
+        let percent = |length: u16, percent: u32| (u32::from(length) * percent / 100) as u16;
+        let split = |direction, length| {
+            let lengths = [
+                Constraint::Length(length),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ];
+            Layout::new(direction, lengths).areas(main)
+        };
+        let nothing = Rect::default();
+        let [list, divider, preview] = if is_reading {
+            [nothing, nothing, main]
         } else if width >= WIDE_FROM_COLUMNS.max(height.saturating_mul(CELL_HEIGHT)) {
-            let columns = share(main.width, 38).clamp(40, 70);
-            list = Rect {
-                width: columns,
-                ..main
-            };
-            preview = Rect {
-                x: main.x + columns + 1,
-                width: main.width - columns - 1,
-                ..main
-            };
+            let usual = percent(main.width, 38).clamp(40, 70);
+            let columns = list_length(main.width, share.of_width, usual, LEAST_COLUMNS);
+            split(Direction::Horizontal, columns)
         } else if main.height >= TALL_FROM_ROWS {
-            let rows = share(main.height, 40).min(MOST_LIST_ROWS);
-            list = Rect {
-                height: rows,
-                ..main
-            };
-            preview = Rect {
-                y: main.y + rows + 1,
-                height: main.height - rows - 1,
-                ..main
-            };
+            let usual = percent(main.height, 40).min(MOST_LIST_ROWS);
+            let rows = list_length(main.height, share.of_height, usual, LEAST_ROWS);
+            split(Direction::Vertical, rows)
         } else {
-            list = main;
-        }
+            [main, nothing, nothing]
+        };
         Self {
             bar: line(0),
             list,
+            divider,
             preview,
             footer: if height > 2 {
                 line(height - 1)
@@ -249,6 +264,18 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, content: Option<&Conten
     if !areas.list.is_empty() {
         draw_list(frame.buffer_mut(), app, theme);
     }
+    let side = if areas.divider.width == 1 {
+        Borders::LEFT
+    } else {
+        Borders::TOP
+    };
+    let color = if app.resizing.is_some() {
+        theme.accent
+    } else {
+        theme.line
+    };
+    let line = Block::new().borders(side).border_style(color);
+    frame.render_widget(line, areas.divider);
     if !areas.preview.is_empty() {
         draw_preview(frame.buffer_mut(), app, theme, content);
     }
@@ -440,7 +467,11 @@ fn draw_preview(buffer: &mut Buffer, app: &App, theme: &Theme, content: Option<&
             };
             scrollbar(buffer, edge, app.scroll, rows.len(), theme.line);
         }
-        Some(Body::Picture(picture)) => Image::new(picture).render(body, buffer),
+        Some(Body::Picture(picture)) => {
+            // It's larger than its place until it's fitted again.
+            let picture = Image::new(picture).allow_clipping(true);
+            picture.render(body, buffer);
+        }
         None => {}
     }
 }

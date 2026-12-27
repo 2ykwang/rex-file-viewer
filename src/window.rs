@@ -21,6 +21,7 @@ use crate::cache::Cache;
 use crate::names::Finder;
 use crate::preview::Previews;
 use crate::scanner::Scanner;
+use crate::settings::Settings;
 use crate::theme::Theme;
 use crate::wanted::PATIENCE;
 use crate::{system, terminal, theme, ui};
@@ -43,6 +44,12 @@ pub fn is_too_wide(root: &Path) -> bool {
 pub fn run(root: PathBuf) -> Result<()> {
     let mut app = App::new(root.clone());
     app.has_editor = system::editor().is_some();
+    if let Some(settings) = Settings::of_user() {
+        match settings.list_share() {
+            Ok(share) => app.list_share = share,
+            Err(error) => app.say(format!("{error:#}.")),
+        }
+    }
     let scanner = if is_too_wide(&root) {
         app.problem = Some("Open a project instead of your home folder.");
         None
@@ -156,16 +163,16 @@ impl Window {
         let area = self.terminal.get_frame().area();
         self.app.prepare(area);
         let request = self.app.request();
+        let is_resizing = self.app.resizing.is_some();
         if let Some(request) = &request {
-            self.previews.ask(request);
+            // Sending a picture takes long, so it's only fitted again when the line is let go.
+            if !(is_resizing && request.is_picture()) {
+                self.previews.ask(request);
+            }
         }
-        let is_new = |request| self.previews.get(request).is_none();
-        let patience = if request.as_ref().is_some_and(is_new) {
-            PATIENCE.saturating_sub(woken.elapsed())
-        } else {
-            Duration::ZERO
-        };
-        self.previews.take(patience);
+        // The line should follow the mouse even when the preview can't.
+        let patience = if is_resizing { PATIENCE / 4 } else { PATIENCE };
+        self.previews.take(patience.saturating_sub(woken.elapsed()));
         let content = request
             .as_ref()
             .and_then(|request| self.previews.get(request));
@@ -226,6 +233,12 @@ impl Window {
                     scanner.restart();
                 }
                 self.finder.restart();
+            }
+            Some(Action::Keep(share)) => {
+                let kept = Settings::of_user().map(|settings| settings.keep_list_share(share));
+                if let Some(Err(error)) = kept {
+                    self.app.say(format!("{error:#}."));
+                }
             }
             Some(Action::Copy(path)) => {
                 execute!(stdout(), CopyToClipboard::to_clipboard_from(path))?;

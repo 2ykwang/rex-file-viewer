@@ -20,9 +20,9 @@ use rustix::io::read;
 
 use crate::theme::{Rgb, TerminalColors};
 
-/// Clicks and the wheel only. Each movement of the mouse would be an event otherwise.
-const MOUSE_ON: &str = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1000l";
+/// Clicks, drags and the wheel only. Each movement of the mouse would be an event otherwise.
+const MOUSE_ON: &str = "\x1b[?1002h\x1b[?1006h";
+const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l";
 
 /// The text color, the background, and red to blue. Every terminal answers the last question.
 const COLORS: &str = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\

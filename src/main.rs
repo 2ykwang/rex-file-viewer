@@ -7,6 +7,7 @@ mod preview;
 mod query;
 mod scan;
 mod scanner;
+mod settings;
 mod system;
 mod terminal;
 mod text;

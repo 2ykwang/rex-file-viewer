@@ -4,10 +4,11 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::{env, fs, process, str};
+use std::{fs, process, str};
 
 use crate::git::Change;
 use crate::scan::{Found, Part, Source};
+use crate::system;
 
 /// The first field of a file. It changes with the format, so that no older file is read.
 const VERSION: &str = "rex-file-viewer 1";
@@ -31,11 +32,7 @@ pub struct Cache {
 impl Cache {
     /// In the user's cache folder. There is none without a home folder.
     pub fn of_user() -> Option<Self> {
-        let folder = |name| env::var_os(name).filter(|value| !value.is_empty());
-        let caches = folder("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| Some(PathBuf::from(folder("HOME")?).join(".cache")))?;
-        Some(Self::in_folder(caches.join("rex-file-viewer")))
+        system::own_folder("XDG_CACHE_HOME", ".cache").map(Self::in_folder)
     }
 
     pub fn in_folder(folder: PathBuf) -> Self {
