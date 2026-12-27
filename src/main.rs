@@ -1,6 +1,7 @@
 mod app;
 mod cache;
 mod git;
+mod install;
 mod names;
 mod preview;
 mod query;
@@ -27,6 +28,8 @@ Preview recently modified files and Git diffs.
 
 Usage:
   rex-file-viewer [FOLDER]   Open FOLDER or the current directory
+  rex-file-viewer install    Install the Rex plugin (Cmd+E by default)
+  rex-file-viewer uninstall  Remove the plugin and its cache
 
 Options:
   -h, --help     Print this help
@@ -49,6 +52,8 @@ fn start() -> Result<()> {
         bail!("expected at most one argument\n\n{HELP}");
     }
     match folder.to_str() {
+        Some("install") => return install::install(),
+        Some("uninstall") => return install::uninstall(),
         Some("-h" | "--help") => {
             println!("{HELP}");
             return Ok(());
