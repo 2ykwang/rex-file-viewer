@@ -30,6 +30,8 @@ pub enum Action {
     Copy(String),
     /// Keeps what changed in the size of the list for the next start.
     Keep(ListShare),
+    /// Keeps which folders are open for the next start.
+    KeepOpened(Opened),
     Scan,
     Quit,
 }
@@ -50,6 +52,9 @@ pub struct Spot {
     /// The keys jumped, so what is around the chosen row should be in view too.
     has_jumped: bool,
 }
+
+/// Which folders are open and which are closed, in Files and in Changes.
+pub type Opened = [HashMap<String, bool>; 2];
 
 pub struct App {
     pub root: PathBuf,
@@ -172,6 +177,11 @@ impl App {
         }
     }
 
+    pub fn restore(&mut self, [files, changes]: Opened) {
+        self.files.opened = files;
+        self.changes.opened = changes;
+    }
+
     /// Takes in files that may match the search, and that no scan found.
     pub fn add_others(&mut self, paths: Vec<String>) {
         self.tree.set_others(paths);
@@ -208,7 +218,10 @@ impl App {
         let index = match &spot.chosen {
             // Where a file was that is gone.
             Some(path) => find(path).unwrap_or(spot.index.min(last)),
-            None if self.query.is_empty() => find(&start).or_else(first_file).unwrap_or(0),
+            None if self.query.is_empty() => find(&start)
+                .or_else(|| folders_of(&start).rev().find_map(find))
+                .or_else(first_file)
+                .unwrap_or(0),
             None => first_new().or_else(first_file).unwrap_or(0),
         };
         let chosen = self.rows.get(index).map(|row| row.path.clone());
@@ -341,13 +354,16 @@ impl App {
         self.choose(self.spot().index.saturating_add_signed(step));
     }
 
-    fn set_open(&mut self, is_open: bool) {
+    fn set_open(&mut self, is_open: bool) -> Option<Action> {
         self.choose(self.spot().index);
-        if let Some(row) = self.current() {
-            let path = row.path.clone();
-            self.spot_mut().opened.insert(path, is_open);
-            self.list();
-        }
+        let path = self.current()?.path.clone();
+        self.spot_mut().opened.insert(path, is_open);
+        self.list();
+        let folders = self.rows.iter().filter(|row| row.kind != Kind::File);
+        let listed: Vec<_> = folders.map(|row| (row.path.clone(), row.is_open)).collect();
+        self.spot_mut().opened.extend(listed);
+        let opened = [&self.files, &self.changes].map(|spot| spot.opened.clone());
+        Some(Action::KeepOpened(opened))
     }
 
     /// Opens the folders that a file is in, so it can be seen.
@@ -409,8 +425,7 @@ impl App {
     fn activate(&mut self) -> Option<Action> {
         let row = self.current()?;
         if row.kind != Kind::File {
-            self.set_open(!row.is_open);
-            return None;
+            return self.set_open(!row.is_open);
         }
         let path = self.path_of(row);
         let is_there = row.change != Some(Change::Deleted);
@@ -514,18 +529,16 @@ impl App {
     }
 
     /// Closes a folder, and then goes to the one around it.
-    fn go_left(&mut self) {
-        let Some(row) = self.current() else {
-            return;
-        };
+    fn go_left(&mut self) -> Option<Action> {
+        let row = self.current()?;
         if row.kind != Kind::File && row.is_open && self.query.is_empty() {
-            self.set_open(false);
-            return;
+            return self.set_open(false);
         }
         let depth = row.depth;
         let index = self.spot().index;
         let outer = self.rows[..index].iter().rposition(|row| row.depth < depth);
         self.choose(outer.unwrap_or(index));
+        None
     }
 
     fn list_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -541,7 +554,7 @@ impl App {
                 Some(row) if row.kind != Kind::File && row.is_open => self.step(1),
                 _ => return self.activate(),
             },
-            KeyCode::Left => self.go_left(),
+            KeyCode::Left => return self.go_left(),
             KeyCode::Esc if self.query.is_empty() => return Some(Action::Quit),
             KeyCode::Esc => self.search(String::new()),
             KeyCode::Backspace => {
@@ -988,7 +1001,7 @@ mod tests {
     #[test]
     fn the_mouse_chooses_a_file_opens_a_folder_and_scrolls_without_choosing() {
         let mut screen = open(140, 14);
-        assert_eq!(screen.click("projects/x/repos/"), None);
+        screen.click("projects/x/repos/");
         assert_eq!(screen.chosen(), "projects/x/repos/");
         assert!(screen.lists("projects/x/repos/app/"));
         screen.click(PLAN);
@@ -1020,6 +1033,31 @@ mod tests {
             changes.y,
         );
         assert_eq!(screen.app.view, View::Changes);
+    }
+
+    #[test]
+    fn folders_are_at_the_next_start_as_they_were_left() {
+        let folders = |screen: &Screen| {
+            let rows = screen.app.rows.iter().filter(|row| row.kind != Kind::File);
+            rows.map(|row| (row.path.clone(), row.is_open))
+                .collect::<HashMap<_, _>>()
+        };
+        let mut screen = open(140, 30);
+        screen.click("projects/x/docs/");
+        let kept = screen.click("projects/y/");
+        let left = folders(&screen);
+        let opened = [&screen.app.files, &screen.app.changes].map(|spot| spot.opened.clone());
+        assert_eq!(kept, Some(Action::KeepOpened(opened.clone())));
+
+        screen.app = App::new(screen.root.path().to_owned());
+        screen.app.restore(opened);
+        screen.scan(vec![loose(vec![found(PLAN, 1, None), found(WEB, 0, None)])]);
+        assert_eq!(folders(&screen), left);
+        assert_eq!(
+            screen.chosen(),
+            "projects/y/repos/",
+            "the latest file is in it"
+        );
     }
 
     #[test]

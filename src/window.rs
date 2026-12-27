@@ -56,6 +56,7 @@ pub fn run(root: PathBuf) -> Result<()> {
     } else {
         let cache = Cache::of_user();
         if let Some(cache) = &cache {
+            app.restore(cache.read_opened(&root));
             app.update(cache.read(&root), None);
         }
         Some(Scanner::new(root.clone(), cache))
@@ -238,6 +239,11 @@ impl Window {
                 let kept = Settings::of_user().map(|settings| settings.keep_list_share(share));
                 if let Some(Err(error)) = kept {
                     self.app.say(format!("{error:#}."));
+                }
+            }
+            Some(Action::KeepOpened(opened)) => {
+                if let Some(cache) = Cache::of_user() {
+                    let _ = cache.write_opened(&self.app.root, &opened);
                 }
             }
             Some(Action::Copy(path)) => {

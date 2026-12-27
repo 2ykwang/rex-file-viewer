@@ -1,4 +1,5 @@
-//! Keeps what the last scan of a folder found, so the next start has something to show at once.
+//! Keeps what the last scan of a folder found, so the next start has something to show at once, and
+//! which folders were open.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
@@ -6,6 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::{fs, process, str};
 
+use crate::app::Opened;
 use crate::git::Change;
 use crate::scan::{Found, Part, Source};
 use crate::system;
@@ -13,6 +15,7 @@ use crate::system;
 /// The first field of a file. It changes with the format, so that no older file is read.
 const VERSION: &str = "rex-file-viewer 1";
 const EXTENSION: &str = "scan";
+const OPENED_EXTENSION: &str = "json";
 /// Fields are separated by the one character that a path can't have.
 const END: char = '\0';
 
@@ -53,20 +56,31 @@ impl Cache {
     }
 
     pub fn write<'a>(&self, root: &Path, parts: impl Iterator<Item = &'a Part>) -> io::Result<()> {
+        self.save(&self.file_of(root), encode(root, parts).as_bytes())?;
+        self.clean()
+    }
+
+    pub fn read_opened(&self, root: &Path) -> Opened {
+        let file = self.file_of(root).with_extension(OPENED_EXTENSION);
+        serde_json::from_slice(&fs::read(file).unwrap_or_default()).unwrap_or_default()
+    }
+
+    pub fn write_opened(&self, root: &Path, opened: &Opened) -> io::Result<()> {
+        let file = self.file_of(root).with_extension(OPENED_EXTENSION);
+        self.save(&file, &serde_json::to_vec(opened)?)
+    }
+
+    fn save(&self, file: &Path, text: &[u8]) -> io::Result<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.folder)?;
-        let file = self.file_of(root);
         // Another window may be reading or writing it.
         let next = file.with_extension(format!("{}.{EXTENSION}", process::id()));
         let mut options = fs::OpenOptions::new();
         let options = options.write(true).create(true).truncate(true).mode(0o600);
-        options
-            .open(&next)?
-            .write_all(encode(root, parts).as_bytes())?;
-        fs::rename(next, file)?;
-        self.clean()
+        options.open(&next)?.write_all(text)?;
+        fs::rename(next, file)
     }
 
     pub fn delete(&self) -> io::Result<()> {
@@ -84,6 +98,7 @@ impl Cache {
             let is_ours = path.extension().is_some_and(|name| name == EXTENSION);
             let is_used = |root: PathBuf| root.exists() && self.file_of(&root) == path;
             if is_ours && !root_of(&path).is_some_and(is_used) {
+                let _ = fs::remove_file(path.with_extension(OPENED_EXTENSION));
                 fs::remove_file(path)?;
             }
         }
@@ -168,6 +183,8 @@ fn decode(root: &Path, text: &str) -> Option<Vec<Part>> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn part(source: Source, files: &[(&str, Option<Change>)]) -> Part {
@@ -205,6 +222,13 @@ mod tests {
         cache.write(&root, parts.iter()).unwrap();
         assert_eq!(cache.read(&root), parts);
         assert_eq!(cache.read(folder.path()), [], "another folder has its own");
+
+        let opened = [
+            HashMap::from([("app/".to_owned(), true)]),
+            HashMap::from([("a b/".to_owned(), false)]),
+        ];
+        cache.write_opened(&root, &opened).unwrap();
+        assert_eq!(cache.read_opened(&root), opened);
     }
 
     #[test]
@@ -235,12 +259,19 @@ mod tests {
         fs::create_dir(&gone).unwrap();
         fs::create_dir(&stays).unwrap();
         cache.write(&gone, [].iter()).unwrap();
+        cache.write_opened(&gone, &Opened::default()).unwrap();
         fs::write(cache.folder.join("notes.txt"), "not ours").unwrap();
         fs::remove_dir(&gone).unwrap();
         let left = cache.folder.join("0.1.scan");
         fs::write(&left, encode(&stays, [].iter())).unwrap();
         cache.write(&stays, [].iter()).unwrap();
         assert!(!cache.file_of(&gone).exists());
+        assert!(
+            !cache
+                .file_of(&gone)
+                .with_extension(OPENED_EXTENSION)
+                .exists()
+        );
         assert!(!left.exists());
         assert!(cache.file_of(&stays).exists());
         assert!(cache.folder.join("notes.txt").exists());
